@@ -43,15 +43,17 @@ export async function retrySession(sessionId: string): Promise<void> {
   }
   processingIds.add(sessionId);
 
-  await updateStatus(sessionId, 'pending', { error: '' });
-
   if (isExternalWorker()) {
+    // 前の引き受けの印を消してから処理待ちに戻す（逆の順だと、その間に係が引き受けた印を消してしまう）。
     // 外部の係が次に取りに来たときに引き受ける
     await clearWorkerClaim(sessionId);
+    await updateStatus(sessionId, 'pending', { error: '' });
     await updateProgress(sessionId, '⏳ Pi の処理待ち').catch(() => {});
     processingIds.delete(sessionId);
     return;
   }
+
+  await updateStatus(sessionId, 'pending', { error: '' });
 
   processSession(sessionId, session.meta.originalFilename, session.meta.mimeType)
     .catch(async (err) => {
