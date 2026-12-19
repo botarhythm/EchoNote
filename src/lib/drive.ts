@@ -231,20 +231,19 @@ export async function moveToProcessed(fileId: string, clientName?: string): Prom
 
   // 取り込み口（共有ドライブ）から来たファイルは、共有ドライブの中の Processed へ移す。
   // マイドライブの Processed へ移すと持ち主が SA になり、容量なしで断られるため。
-  const ingest = separateIngestFolderId();
-  if (ingest) {
-    const cur = await drive.files.get({ fileId, fields: 'parents', supportsAllDrives: true });
-    if ((cur.data.parents || []).includes(ingest)) {
-      const root = await getIngestProcessedRootId(ingest);
-      const dest = clientName ? await getOrCreateSubfolder(root, clientName) : root;
-      await drive.files.update({
-        fileId,
-        addParents: dest,
-        removeParents: ingest,
-        supportsAllDrives: true,
-      });
-      return;
-    }
+  // 再処理（retrySession）では既に Ingest/Processed/{client} に居るので、それも取り込み口の側として扱う。
+  const ingestParents = await ingestAreaParents(fileId);
+  if (ingestParents) {
+    const root = await getIngestProcessedRootId(separateIngestFolderId()!);
+    const dest = clientName ? await getOrCreateSubfolder(root, clientName) : root;
+    if (ingestParents.includes(dest)) return;
+    await drive.files.update({
+      fileId,
+      addParents: dest,
+      removeParents: ingestParents.join(','),
+      supportsAllDrives: true,
+    });
+    return;
   }
 
   const dest = clientName ? await getOrCreateClientFolder(clientName) : await getProcessedRootId();
@@ -259,6 +258,28 @@ export async function moveToProcessed(fileId: string, clientName?: string): Prom
 /** 取り込み口の配下の 'Processed'（共有ドライブ内の整理先）。 */
 async function getIngestProcessedRootId(ingest: string): Promise<string> {
   return getOrCreateSubfolder(ingest, 'Processed');
+}
+
+/**
+ * ファイルが取り込み口の側（Ingest 直下・Ingest/Processed 直下・Ingest/Processed/{client}）に
+ * あれば、その親フォルダの一覧を返す。取り込み口が別に設定されていない・該当しなければ null。
+ * driveId の有無では判定しない（監視フォルダ側が共有ドライブにある構成でも取り違えないため）。
+ */
+async function ingestAreaParents(fileId: string): Promise<string[] | null> {
+  const ingest = separateIngestFolderId();
+  if (!ingest) return null;
+  const drive = getDrive();
+  const cur = await drive.files.get({ fileId, fields: 'parents', supportsAllDrives: true });
+  const parents = cur.data.parents || [];
+  if (parents.length === 0) return null;
+  if (parents.includes(ingest)) return parents;
+  const root = await getIngestProcessedRootId(ingest);
+  if (parents.includes(root)) return parents;
+  for (const p of parents) {
+    const pp = await drive.files.get({ fileId: p, fields: 'parents', supportsAllDrives: true });
+    if ((pp.data.parents || []).includes(root)) return parents;
+  }
+  return null;
 }
 
 /**
@@ -344,14 +365,13 @@ export async function getOrCreateClientFolder(clientName: string): Promise<strin
  */
 export async function moveFileToClientFolder(fileId: string, clientName: string): Promise<void> {
   const drive = getDrive();
-  const cur = await drive.files.get({ fileId, fields: 'parents, driveId', supportsAllDrives: true });
+  const cur = await drive.files.get({ fileId, fields: 'parents', supportsAllDrives: true });
   const parents = cur.data.parents || [];
-  // 共有ドライブにあるファイル（取り込み口から来たもの）は、共有ドライブの中で付け替える。
-  const ingest = separateIngestFolderId();
-  const dest =
-    ingest && cur.data.driveId
-      ? await getOrCreateSubfolder(await getIngestProcessedRootId(ingest), clientName)
-      : await getOrCreateClientFolder(clientName);
+  // 取り込み口の側にあるファイルは、取り込み口の Processed の中で付け替える。
+  const ingestParents = await ingestAreaParents(fileId);
+  const dest = ingestParents
+    ? await getOrCreateSubfolder(await getIngestProcessedRootId(separateIngestFolderId()!), clientName)
+    : await getOrCreateClientFolder(clientName);
   if (parents.includes(dest)) return; // 既に正しいフォルダに居る
   await drive.files.update({
     fileId,
