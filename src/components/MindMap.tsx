@@ -15,6 +15,7 @@ import {
 } from '@xyflow/react';
 import dagre from 'dagre';
 import '@xyflow/react/dist/style.css';
+import { ZoomSlider, VIZ_MIN_ZOOM, VIZ_MAX_ZOOM } from './ZoomSlider';
 
 import type { SessionSummary } from '@/lib/types';
 import { getSummaryMode } from '@/lib/types';
@@ -230,12 +231,13 @@ export function MindMap({ summary }: { summary: SessionSummary }) {
         nodesConnectable={false}
         elementsSelectable={false}
         panOnScroll
-        minZoom={0.3}
-        maxZoom={1.5}
+        minZoom={VIZ_MIN_ZOOM}
+        maxZoom={VIZ_MAX_ZOOM}
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={16} size={1} color="rgb(148 163 184 / 0.15)" />
         <Controls showInteractive={false} position="bottom-right" />
+          <ZoomSlider />
       </ReactFlow>
     </div>
   );
