@@ -102,6 +102,7 @@ docker run --name echonote-pg -e POSTGRES_PASSWORD=secret -p 5432:5432 -d postgr
 | `GOOGLE_SERVICE_ACCOUNT_KEY` | ステップ 2-5 の base64 文字列 |
 | `DRIVE_FOLDER_ID` | ステップ 2-4 のフォルダ ID |
 | `DRIVE_PROCESSED_FOLDER_ID` | （任意）`Processed` サブフォルダ ID |
+| `DRIVE_INGEST_FOLDER_ID` | （任意）`/api/ingest` で受け取る録音の置き場。共有ドライブ内のフォルダ ID。サービスアカウントは容量を持たず、マイドライブには新しいファイルを作れないため、外から録音を送るなら必須 |
 | `DATABASE_URL` | Postgres サービスの `DATABASE_URL` を参照（`${{ Postgres.DATABASE_URL }}`） |
 | `POLL_INTERVAL_MS` | `60000`（1 分）推奨 |
 | `NEXT_PUBLIC_POLL_INTERVAL_MS` | `10000`（10 秒）推奨 |
