@@ -719,6 +719,20 @@ export async function generateSummary(
   originalFilename: string,
   uploadDate?: string // "YYYY-MM-DD"（JST・Drive検知日）。指定時は日付推定のガードに使う
 ): Promise<SessionSummary> {
+  const req = await buildSummaryRequest(transcript, originalFilename, uploadDate);
+  const parsed = await generateStructuredJson<SessionSummary>(req);
+  return finishSummary(parsed, uploadDate);
+}
+
+/**
+ * 初回サマリーの依頼（system・user・JSON スキーマ）を組み立てる。
+ * API で生成する generateSummary と、外部の係（Pi の claude -p・サブスク）が同じ依頼を使う。
+ */
+export async function buildSummaryRequest(
+  transcript: Utterance[],
+  originalFilename: string,
+  uploadDate?: string
+): Promise<{ system: string; userPrompt: string; schema: ReturnType<typeof obj> }> {
   const transcriptText = transcript
     .map((u) => `[${u.timestamp}] 話者${u.speaker}: ${u.text}`)
     .join('\n');
@@ -743,11 +757,11 @@ ${uploadDateSection}${speakerSection}
 【文字起こし】
 ${transcriptText}`;
 
-  const parsed = await generateStructuredJson<SessionSummary>({
-    system: GENERIC_SYSTEM_PROMPT,
-    userPrompt,
-    schema: buildNormalSummarySchema(),
-  });
+  return { system: GENERIC_SYSTEM_PROMPT, userPrompt, schema: buildNormalSummarySchema() };
+}
+
+/** 生成された初回サマリーの仕上げ（日付の誤推定を決定論で直し、mode を付ける）。 */
+export function finishSummary(parsed: SessionSummary, uploadDate?: string): SessionSummary {
   // プロンプトで防ぎ切れなかった誤推定を決定論で最終ガード
   if (uploadDate) parsed.date = sanitizeSessionDate(parsed.date, uploadDate);
   return { ...parsed, mode: 'normal' };

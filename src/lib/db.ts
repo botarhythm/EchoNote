@@ -42,6 +42,8 @@ export async function initDb(): Promise<void> {
   await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS progress_message TEXT`);
   await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS content_hash TEXT`);
   await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS duplicate_of TEXT`);
+  // 外部の係（Pi）が引き受けた時刻。長く戻らなければ引き受け直せるようにする
+  await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS worker_claimed_at TIMESTAMPTZ`);
   await p.query(`CREATE INDEX IF NOT EXISTS sessions_content_hash_idx ON sessions(content_hash)`);
   await p.query(`ALTER TABLE shares ADD COLUMN IF NOT EXISTS masked_terms TEXT`);
   await p.query(`ALTER TABLE shares ADD COLUMN IF NOT EXISTS anonymized_summary_json TEXT`);
@@ -425,6 +427,39 @@ export async function getSessionsByClient(clientName: string): Promise<Session[]
     [clientName]
   );
   return (res.rows as SessionRow[]).map(rowToSession);
+}
+
+/**
+ * 外部の係（Pi）に、処理待ちのセッションを 1 件渡す（古い順）。
+ * 渡したら status を transcribing にし、引き受けた時刻を残す。
+ * 引き受けたまま staleHours 以上戻らないもの（係が落ちた）は、もう一度渡す。
+ * FOR UPDATE SKIP LOCKED で、係が 2 つ動いても同じものを渡さない。
+ */
+export async function claimNextPendingSession(staleHours = 3): Promise<Session | null> {
+  const p = getPool();
+  const res = await p.query(
+    `UPDATE sessions SET status = 'transcribing', worker_claimed_at = NOW(),
+            progress_message = '🛰️ Pi が引き受けました', error_message = NULL
+      WHERE id = (
+        SELECT id FROM sessions
+         WHERE status = 'pending'
+            OR (status IN ('transcribing', 'summarizing')
+                AND worker_claimed_at IS NOT NULL
+                AND worker_claimed_at < NOW() - ($1 || ' hours')::interval)
+         ORDER BY created_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED)
+      RETURNING id`,
+    [String(staleHours)]
+  );
+  const id = res.rows[0]?.id as string | undefined;
+  return id ? getSession(id) : null;
+}
+
+/** 外部の係が引き受けた印を消す（再処理で処理待ちに戻すとき）。 */
+export async function clearWorkerClaim(id: string): Promise<void> {
+  const p = getPool();
+  await p.query('UPDATE sessions SET worker_claimed_at = NULL WHERE id = $1', [id]);
 }
 
 export async function updateStatus(

@@ -8,10 +8,21 @@ import {
   findOriginalSessionByHash,
   getSessionIdsWithoutHash,
   setContentHash,
+  clearWorkerClaim,
 } from './db';
 import { transcribeAudio } from './gemini';
 import { generateSummary, jstDateOf } from './claude';
+import type { SessionSummary, Utterance } from './types';
 import path from 'path';
+
+/**
+ * AI_WORKER=external のとき、文字起こしと要約はこのサーバーでは行わない。
+ * 録音は処理待ち（pending）として登録し、外部の係（Pi。ローカルの文字起こし＋サブスクの claude -p）が
+ * /api/s2s/worker/* から引き受けて結果を返す。API キーの従量課金を使わないため（2026-12-19 店主）。
+ */
+export function isExternalWorker(): boolean {
+  return process.env.AI_WORKER === 'external';
+}
 
 const POLL_INTERVAL = Number(process.env.POLL_INTERVAL_MS) || 60000;
 let isRunning = false;
@@ -33,6 +44,14 @@ export async function retrySession(sessionId: string): Promise<void> {
   processingIds.add(sessionId);
 
   await updateStatus(sessionId, 'pending', { error: '' });
+
+  if (isExternalWorker()) {
+    // 外部の係が次に取りに来たときに引き受ける
+    await clearWorkerClaim(sessionId);
+    await updateProgress(sessionId, '⏳ Pi の処理待ち').catch(() => {});
+    processingIds.delete(sessionId);
+    return;
+  }
 
   processSession(sessionId, session.meta.originalFilename, session.meta.mimeType)
     .catch(async (err) => {
@@ -146,6 +165,11 @@ export async function poll(): Promise<{ found: number; processing: string[] }> {
       processing.push(file.id);
       console.log(`[EchoNote] 新規ファイル検知: ${file.name}`);
 
+      if (isExternalWorker()) {
+        await updateProgress(file.id, '⏳ Pi の処理待ち').catch(() => {});
+        continue;
+      }
+
       processingIds.add(file.id);
       processSession(file.id, file.name, file.mimeType)
         .catch(async (err) => {
@@ -191,6 +215,21 @@ async function processSession(fileId: string, originalFilename: string, mimeType
   const uploadDate = jstDateOf((await getSession(fileId))?.createdAt);
   const summary = await generateSummary(transcript, originalFilename, uploadDate);
 
+  await finishSession(fileId, originalFilename, mimeType, summary, transcript);
+}
+
+/**
+ * 要約ができたあとの仕上げ（DB を done に・Drive のファイル名を直す・Processed へ移す）。
+ * このサーバーの処理と、外部の係から結果が届いたときの両方で使う。
+ */
+export async function finishSession(
+  fileId: string,
+  originalFilename: string,
+  mimeType: string,
+  summary: SessionSummary,
+  transcript?: Utterance[]
+): Promise<void> {
+  const uploadDate = jstDateOf((await getSession(fileId))?.createdAt);
   // 3. サマリーからメタデータを構築してDBを更新
   const date = summary.date || uploadDate;
   const clientName = summary.clientName || '不明';
@@ -208,6 +247,7 @@ async function processSession(fileId: string, originalFilename: string, mimeType
   await updateStatus(fileId, 'done', {
     meta,
     summary,
+    ...(transcript ? { transcript } : {}),
     processedAt: new Date().toISOString(),
     error: '',
   });
