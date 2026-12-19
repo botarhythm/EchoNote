@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { checkWorkerAuth } from '@/lib/worker-auth';
+import { checkWorkerAuth, checkClaim } from '@/lib/worker-auth';
 import { getSessionLite, updateStatus, updateProgress } from '@/lib/db';
 import { buildSummaryRequest, jstDateOf } from '@/lib/claude';
 import type { Utterance } from '@/lib/types';
@@ -15,6 +15,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const denied = checkWorkerAuth(request);
   if (denied) return denied;
   const { id } = await params;
+  const stale = await checkClaim(request, id);
+  if (stale) return stale;
   const s = await getSessionLite(id);
   if (!s) return NextResponse.json({ error: 'not found' }, { status: 404 });
   const body = (await request.json().catch(() => null)) as { transcript?: Utterance[] } | null;

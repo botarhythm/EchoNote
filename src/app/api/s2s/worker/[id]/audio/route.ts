@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { checkWorkerAuth } from '@/lib/worker-auth';
+import { checkWorkerAuth, checkClaim } from '@/lib/worker-auth';
 import { getSessionLite } from '@/lib/db';
 import { downloadFile } from '@/lib/drive';
 
@@ -11,6 +11,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const denied = checkWorkerAuth(request);
   if (denied) return denied;
   const { id } = await params;
+  const stale = await checkClaim(request, id);
+  if (stale) return stale;
   const s = await getSessionLite(id);
   if (!s) return NextResponse.json({ error: 'not found' }, { status: 404 });
   const buf = await downloadFile(id);

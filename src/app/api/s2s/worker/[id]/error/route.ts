@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { checkWorkerAuth } from '@/lib/worker-auth';
+import { checkWorkerAuth, checkClaim } from '@/lib/worker-auth';
 import { updateStatus, updateProgress } from '@/lib/db';
 
 export const runtime = 'nodejs';
@@ -10,6 +10,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const denied = checkWorkerAuth(request);
   if (denied) return denied;
   const { id } = await params;
+  const stale = await checkClaim(request, id);
+  if (stale) return stale;
   const body = (await request.json().catch(() => ({}))) as { error?: string };
   await updateStatus(id, 'error', { error: `Pi: ${String(body.error ?? '不明').slice(0, 500)}` });
   await updateProgress(id, '').catch(() => {});

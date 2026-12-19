@@ -760,6 +760,34 @@ ${transcriptText}`;
   return { system: GENERIC_SYSTEM_PROMPT, userPrompt, schema: buildNormalSummarySchema() };
 }
 
+/**
+ * JSON スキーマ（obj/arr/str で作ったもの）どおりかを確かめる。required の欠け・型の違いを列挙する。
+ * 外部の係から届いた要約を、done にする前に確かめるため（画面は必須の欄を前提に描く）。
+ */
+export function schemaProblems(value: unknown, schema: Record<string, unknown>, path = 'summary'): string[] {
+  const t = schema.type;
+  if (t === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [`${path} がオブジェクトでない`];
+    const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const out: string[] = [];
+    for (const key of (schema.required ?? []) as string[]) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v === undefined || v === null) out.push(`${path}.${key} が無い`);
+      else if (props[key]) out.push(...schemaProblems(v, props[key], `${path}.${key}`));
+    }
+    return out;
+  }
+  if (t === 'array') {
+    if (!Array.isArray(value)) return [`${path} が配列でない`];
+    const items = schema.items as Record<string, unknown> | undefined;
+    return items ? value.flatMap((v, i) => schemaProblems(v, items, `${path}[${i}]`)).slice(0, 20) : [];
+  }
+  if (t === 'string') return typeof value === 'string' ? [] : [`${path} が文字列でない`];
+  if (t === 'number' || t === 'integer') return typeof value === 'number' ? [] : [`${path} が数でない`];
+  if (t === 'boolean') return typeof value === 'boolean' ? [] : [`${path} が真偽でない`];
+  return [];
+}
+
 /** 生成された初回サマリーの仕上げ（日付の誤推定を決定論で直し、mode を付ける）。 */
 export function finishSummary(parsed: SessionSummary, uploadDate?: string): SessionSummary {
   // プロンプトで防ぎ切れなかった誤推定を決定論で最終ガード

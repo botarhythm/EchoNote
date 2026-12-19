@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import type { Session, SessionMeta, SessionStatus, Utterance, SessionSummary, ClientSettings } from './types';
 
@@ -44,6 +45,8 @@ export async function initDb(): Promise<void> {
   await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS duplicate_of TEXT`);
   // 外部の係（Pi）が引き受けた時刻。長く戻らなければ引き受け直せるようにする
   await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS worker_claimed_at TIMESTAMPTZ`);
+  // 引き受けごとの印。渡し直したあとに、前の係の古い書き込みを受け付けないため
+  await p.query(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS worker_claim_id TEXT`);
   await p.query(`CREATE INDEX IF NOT EXISTS sessions_content_hash_idx ON sessions(content_hash)`);
   await p.query(`ALTER TABLE shares ADD COLUMN IF NOT EXISTS masked_terms TEXT`);
   await p.query(`ALTER TABLE shares ADD COLUMN IF NOT EXISTS anonymized_summary_json TEXT`);
@@ -100,14 +103,19 @@ export async function initDb(): Promise<void> {
     )
   `);
 
-  // 起動時: 前回のサーバー再起動で中断されたセッションをリセット
+  // 起動時: 前回のサーバー再起動で中断されたセッションをリセット。
+  // 外部の係（AI_WORKER=external）のときは、処理待ちと係が引き受け中のものは外の待ち行列なので残す
+  // （係が戻らなければ claim が 3 時間で渡し直す）。
+  const external = process.env.AI_WORKER === 'external';
   const stuckResult = await p.query(
     `UPDATE sessions
      SET status = 'error',
          error_message = 'サーバー再起動により処理が中断されました。再処理してください。',
          progress_message = ''
      WHERE status IN ('pending', 'transcribing', 'summarizing')
-     RETURNING id`
+       AND NOT ($1 AND (status = 'pending' OR worker_claim_id IS NOT NULL))
+     RETURNING id`,
+    [external]
   );
   if (stuckResult.rowCount && stuckResult.rowCount > 0) {
     const ids = stuckResult.rows.map((r: { id: string }) => r.id).join(', ');
@@ -435,10 +443,12 @@ export async function getSessionsByClient(clientName: string): Promise<Session[]
  * 引き受けたまま staleHours 以上戻らないもの（係が落ちた）は、もう一度渡す。
  * FOR UPDATE SKIP LOCKED で、係が 2 つ動いても同じものを渡さない。
  */
-export async function claimNextPendingSession(staleHours = 3): Promise<Session | null> {
+export async function claimNextPendingSession(
+  staleHours = 3
+): Promise<{ session: Session; claimId: string } | null> {
   const p = getPool();
   const res = await p.query(
-    `UPDATE sessions SET status = 'transcribing', worker_claimed_at = NOW(),
+    `UPDATE sessions SET status = 'transcribing', worker_claimed_at = NOW(), worker_claim_id = $2,
             progress_message = '🛰️ Pi が引き受けました', error_message = NULL
       WHERE id = (
         SELECT id FROM sessions
@@ -449,17 +459,31 @@ export async function claimNextPendingSession(staleHours = 3): Promise<Session |
          ORDER BY created_at ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED)
-      RETURNING id`,
-    [String(staleHours)]
+      RETURNING id, worker_claim_id`,
+    [String(staleHours), randomUUID()]
   );
   const id = res.rows[0]?.id as string | undefined;
-  return id ? getSession(id) : null;
+  if (!id) return null;
+  const s = await getSession(id);
+  return s ? { session: s, claimId: res.rows[0].worker_claim_id as string } : null;
+}
+
+/** 係の書き込みが、いまの引き受け（claimId）のものか。渡し直されたあとの古い係なら false。 */
+export async function isCurrentClaim(id: string, claimId: string | null): Promise<boolean> {
+  if (!claimId) return false;
+  const p = getPool();
+  const res = await p.query(
+    `SELECT 1 FROM sessions WHERE id = $1 AND worker_claim_id = $2
+        AND status IN ('transcribing', 'summarizing')`,
+    [id, claimId]
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 /** 外部の係が引き受けた印を消す（再処理で処理待ちに戻すとき）。 */
 export async function clearWorkerClaim(id: string): Promise<void> {
   const p = getPool();
-  await p.query('UPDATE sessions SET worker_claimed_at = NULL WHERE id = $1', [id]);
+  await p.query('UPDATE sessions SET worker_claimed_at = NULL, worker_claim_id = NULL WHERE id = $1', [id]);
 }
 
 export async function updateStatus(

@@ -14,13 +14,15 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   const denied = checkWorkerAuth(request);
   if (denied) return denied;
-  const s = await claimNextPendingSession();
-  if (!s) return new NextResponse(null, { status: 204 });
+  const claimed = await claimNextPendingSession();
+  if (!claimed) return new NextResponse(null, { status: 204 });
+  const s = claimed.session;
   // 話者の割り振りに使う（話者A＝ホスト）
   const brand = await getBrandConfig().catch(() => null);
   return NextResponse.json({
     host: brand ? `${brand.hostFullName}（${brand.hostName}）` : null,
     id: s.id,
+    claimId: claimed.claimId,
     filename: s.meta.originalFilename,
     mimeType: s.meta.mimeType,
     uploadDate: jstDateOf(s.createdAt),
