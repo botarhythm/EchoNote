@@ -4,7 +4,6 @@ import { useMemo } from 'react';
 import {
   ReactFlow,
   Background,
-  Controls,
   MarkerType,
   Position,
   Handle,
@@ -254,7 +253,6 @@ export function RelationshipGraph({ summary }: { summary: SessionSummary }) {
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={16} size={1} color="rgb(148 163 184 / 0.15)" />
-          <Controls showInteractive={false} position="bottom-right" />
           <ZoomSlider />
         </ReactFlow>
       </div>
